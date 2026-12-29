@@ -37,10 +37,12 @@ public:
     inline void setPolicyNoise(float policy_noise) { policy_noise_ = policy_noise; }
     inline void setValue(float value) { value_ = value; }
     inline void setReward(float reward) { reward_ = reward; }
+    inline void setChildrenSortedByPolicy(bool sorted) { children_sorted_by_policy_ = sorted; }
     inline void setFirstChild(MCTSNode* first_child) { TreeNode::setFirstChild(first_child); }
 
     // getter
     inline int getHiddenStateDataIndex() const { return hidden_state_data_index_; }
+    inline bool isChildrenSortedByPolicy() const { return children_sorted_by_policy_; }
     inline float getMean() const { return mean_; }
     inline float getCount() const { return count_; }
     inline float getCountWithVirtualLoss() const { return count_ + virtual_loss_; }
@@ -53,6 +55,7 @@ public:
     inline virtual MCTSNode* getChild(int index) const override { return (index < num_children_ ? static_cast<MCTSNode*>(first_child_) + index : nullptr); }
 
 protected:
+    bool children_sorted_by_policy_; // see MCTS::getNumPUCTCandidates()
     int hidden_state_data_index_;
     float mean_;
     float count_;
@@ -95,6 +98,7 @@ public:
     virtual std::vector<MCTSNode*> selectFromNode(MCTSNode* start_node);
     virtual void expand(MCTSNode* leaf_node, const std::vector<ActionCandidate>& action_candidates);
     virtual void backup(const std::vector<MCTSNode*>& node_path, const float value, const float reward = 0.0f);
+    void checkSelectionOrder(const std::vector<MCTSNode*>& node_path); // call this before virtual loss is added to a path
 
     inline MCTSNode* allocateNodes(int size) { return static_cast<MCTSNode*>(Tree::allocateNodes(size)); }
     inline int getNumSimulation() const { return getRootNode()->getCount(); }
@@ -112,6 +116,7 @@ protected:
 
     virtual MCTSNode* selectChildByPUCTScore(const MCTSNode* node) const;
     virtual float calculateInitQValue(const MCTSNode* node) const;
+    int getNumPUCTCandidates(const MCTSNode* node) const;
     virtual void updateTreeValueBound(float old_value, float new_value);
 
     std::map<float, int> tree_value_bound_;

@@ -142,6 +142,7 @@ void ZeroActor::step()
         if (mcts_search_data_.node_path_.back()->getVirtualLoss() == 0) {
             batch_queries.emplace_back(nn_evaluation_batch_id_, feature_rotation_, mcts_search_data_.node_path_);
         }
+        getMCTS()->checkSelectionOrder(mcts_search_data_.node_path_);
         for (auto node : mcts_search_data_.node_path_) { node->addVirtualLoss(); }
     }
     auto network_output = alphazero_network_ ? alphazero_network_->forward()
@@ -196,6 +197,7 @@ void ZeroActor::addNoiseToNodeChildren(MCTSNode* node)
     assert(node && node->getNumChildren() > 0);
     if (config::actor_use_dirichlet_noise) {
         const float epsilon = config::actor_dirichlet_noise_epsilon;
+        node->setChildrenSortedByPolicy(false);
         std::vector<float> dirichlet_noise = utils::Random::randDirichlet(config::actor_dirichlet_noise_alpha, node->getNumChildren());
         for (int i = 0; i < node->getNumChildren(); ++i) {
             MCTSNode* child = node->getChild(i);

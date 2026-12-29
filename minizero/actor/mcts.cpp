@@ -1,10 +1,15 @@
 #include "mcts.h"
+#include <map>
+#include <string>
+#include <typeinfo>
+#include <vector>
 
 namespace minizero::actor {
 
 void MCTSNode::reset()
 {
     num_children_ = 0;
+    children_sorted_by_policy_ = false;
     hidden_state_data_index_ = -1;
     mean_ = 0.0f;
     count_ = 0.0f;
@@ -153,19 +158,23 @@ void MCTS::expand(MCTSNode* leaf_node, const std::vector<ActionCandidate>& actio
     assert(leaf_node && action_candidates.size() > 0);
     leaf_node->setFirstChild(allocateNodes(action_candidates.size()));
     leaf_node->setNumChildren(action_candidates.size());
+    bool sorted_by_policy = (typeid(*leaf_node) == typeid(MCTSNode)); // a derived node may calculate its score differently
     for (size_t i = 0; i < action_candidates.size(); ++i) {
         const auto& candidate = action_candidates[i];
+        if (i > 0 && !(action_candidates[i - 1].policy_ >= candidate.policy_)) { sorted_by_policy = false; }
         MCTSNode* child = leaf_node->getChild(i);
         child->reset();
         child->setAction(candidate.action_);
         child->setPolicy(candidate.policy_);
         child->setPolicyLogit(candidate.policy_logit_);
     }
+    leaf_node->setChildrenSortedByPolicy(sorted_by_policy);
 }
 
 void MCTS::backup(const std::vector<MCTSNode*>& node_path, const float value, const float reward /* = 0.0f */)
 {
     assert(node_path.size() > 0);
+    checkSelectionOrder(node_path);
     float updated_value = value;
     node_path.back()->setValue(value);
     node_path.back()->setReward(reward);
@@ -184,8 +193,9 @@ MCTSNode* MCTS::selectChildByPUCTScore(const MCTSNode* node) const
     MCTSNode* selected = nullptr;
     int total_simulation = node->getCountWithVirtualLoss() - 1;
     float init_q_value = calculateInitQValue(node);
+    const int num_candidates = getNumPUCTCandidates(node);
     float best_score = std::numeric_limits<float>::lowest(), best_policy = std::numeric_limits<float>::lowest();
-    for (int i = 0; i < node->getNumChildren(); ++i) {
+    for (int i = 0; i < num_candidates; ++i) {
         MCTSNode* child = node->getChild(i);
         float score = child->getNormalizedPUCTScore(total_simulation, tree_value_bound_, init_q_value);
         if (score < best_score || (score == best_score && child->getPolicy() <= best_policy)) { continue; }
@@ -202,7 +212,8 @@ float MCTS::calculateInitQValue(const MCTSNode* node) const
     // init Q value = avg Q value of all visited children + one loss
     assert(node && !node->isLeaf());
     float sum_of_win = 0.0f, sum = 0.0f;
-    for (int i = 0; i < node->getNumChildren(); ++i) {
+    const int num_candidates = getNumPUCTCandidates(node); // there is no visited child after the candidates
+    for (int i = 0; i < num_candidates; ++i) {
         MCTSNode* child = node->getChild(i);
         if (child->getCountWithVirtualLoss() == 0) { continue; }
         sum_of_win += child->getNormalizedMean(tree_value_bound_);
@@ -214,6 +225,30 @@ float MCTS::calculateInitQValue(const MCTSNode* node) const
 #else
     return (sum_of_win - 1) / (sum + 1);
 #endif
+}
+
+void MCTS::checkSelectionOrder(const std::vector<MCTSNode*>& node_path)
+{
+    // a path can also be selected in a different way (e.g., by a derived actor), then the visited children may not be at the front
+    for (size_t i = 1; i < node_path.size(); ++i) {
+        MCTSNode *parent = node_path[i - 1], *node = node_path[i];
+        if (!parent->isChildrenSortedByPolicy() || node == parent->getChild(0)) { continue; }
+        if ((node - 1)->getCountWithVirtualLoss() == 0) { parent->setChildrenSortedByPolicy(false); }
+    }
+}
+
+int MCTS::getNumPUCTCandidates(const MCTSNode* node) const
+{
+    // The PUCT score of an unvisited child only depends on its policy. If the children are sorted by policy, the first unvisited
+    // child is the best among all unvisited children. It is therefore always selected before the others, so the visited children
+    // are always at the front, and no child after the first unvisited child needs to be checked.
+    // This does not hold for the root node (noise, Gumbel) or if a derived class changes the search, so check all children there.
+    const int num_children = node->getNumChildren();
+    if (!node->isChildrenSortedByPolicy() || node == getRootNode() || typeid(*this) != typeid(MCTS)) { return num_children; }
+    for (int i = 0; i < num_children; ++i) {
+        if (node->getChild(i)->getCountWithVirtualLoss() == 0) { return i + 1; }
+    }
+    return num_children;
 }
 
 void MCTS::updateTreeValueBound(float old_value, float new_value)
