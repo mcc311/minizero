@@ -65,6 +65,7 @@ protected:
     uint64_t tree_node_size_;
     MCTSSearchData mcts_search_data_;
     utils::Rotation feature_rotation_;
+    std::shared_ptr<Environment> env_transition_; // the state of the leaf node, kept from beforeNNEvaluation() to afterNNEvaluation()
     std::shared_ptr<network::AlphaZeroNetwork> alphazero_network_;
     std::shared_ptr<network::MuZeroNetwork> muzero_network_;
 };

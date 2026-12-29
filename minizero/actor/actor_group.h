@@ -3,6 +3,7 @@
 #include "base_actor.h"
 #include "network.h"
 #include "paralleler.h"
+#include <atomic>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -20,7 +21,7 @@ public:
     std::pair<int, int> calculateTrainingDataRange(const std::shared_ptr<BaseActor>& actor);
 
     bool do_cpu_job_;
-    int actor_index_;
+    std::atomic<int> actor_index_;
     std::mutex mutex_;
     std::vector<std::shared_ptr<BaseActor>> actors_;
     std::vector<std::shared_ptr<network::Network>> networks_;

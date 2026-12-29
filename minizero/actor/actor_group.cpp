@@ -17,8 +17,7 @@ using namespace utils;
 
 int ThreadSharedData::getAvailableActorIndex()
 {
-    std::lock_guard lock(mutex_);
-    return (actor_index_ < static_cast<int>(actors_.size()) ? actor_index_++ : actors_.size());
+    return std::min(actor_index_++, static_cast<int>(actors_.size()));
 }
 
 void ThreadSharedData::outputGame(const std::shared_ptr<BaseActor>& actor)

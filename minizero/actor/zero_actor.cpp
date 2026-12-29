@@ -30,6 +30,7 @@ void ZeroActor::resetSearch()
 {
     BaseActor::resetSearch();
     mcts_search_data_.clear();
+    env_transition_.reset();
     getMCTS()->getRootNode()->setAction(Action(-1, env::getPreviousPlayer(env_.getTurn(), env_.getNumPlayer())));
 }
 
@@ -52,9 +53,9 @@ void ZeroActor::beforeNNEvaluation()
 {
     mcts_search_data_.node_path_ = selection();
     if (alphazero_network_) {
-        Environment env_transition = getEnvironmentTransition(mcts_search_data_.node_path_);
+        env_transition_ = std::shared_ptr<Environment>(new Environment(getEnvironmentTransition(mcts_search_data_.node_path_))); // constructed in place without a copy
         feature_rotation_ = config::actor_use_random_rotation_features ? static_cast<utils::Rotation>(utils::Random::randInt() % static_cast<int>(utils::Rotation::kRotateSize)) : utils::Rotation::kRotationNone;
-        nn_evaluation_batch_id_ = alphazero_network_->pushBack(env_transition.getFeatures(feature_rotation_));
+        nn_evaluation_batch_id_ = alphazero_network_->pushBack(env_transition_->getFeatures(feature_rotation_));
     } else if (muzero_network_) {
         if (getMCTS()->getNumSimulation() == 0) { // initial inference for root node
             nn_evaluation_batch_id_ = muzero_network_->pushBackInitialData(env_.getFeatures());
@@ -76,7 +77,10 @@ void ZeroActor::afterNNEvaluation(const std::shared_ptr<NetworkOutput>& network_
     const std::vector<MCTSNode*>& node_path = mcts_search_data_.node_path_;
     MCTSNode* leaf_node = node_path.back();
     if (alphazero_network_) {
-        Environment env_transition = getEnvironmentTransition(node_path);
+        // use the state from beforeNNEvaluation(), or calculate it if a derived class did not set it
+        const std::shared_ptr<Environment> env_transition_ptr = (env_transition_ ? std::move(env_transition_) : std::shared_ptr<Environment>(new Environment(getEnvironmentTransition(node_path))));
+        env_transition_.reset();
+        const Environment& env_transition = *env_transition_ptr;
         if (!env_transition.isTerminal()) {
             std::shared_ptr<AlphaZeroNetworkOutput> alphazero_output = std::static_pointer_cast<AlphaZeroNetworkOutput>(network_output);
             getMCTS()->expand(leaf_node, calculateAlphaZeroActionPolicy(env_transition, alphazero_output, feature_rotation_));
@@ -135,12 +139,12 @@ void ZeroActor::step()
                               (alphazero_network_ || num_simulation > 0) ? num_simulation_left : 1 /* initial inference for root node */);
     assert(batch_size > 0);
 
-    std::vector<std::tuple<int, utils::Rotation, decltype(mcts_search_data_.node_path_)>> batch_queries; // batch id, rotation, search path
+    std::vector<std::tuple<int, utils::Rotation, decltype(mcts_search_data_.node_path_), std::shared_ptr<Environment>>> batch_queries; // batch id, rotation, search path, transition
     for (int batch_id = 0; batch_id < batch_size; batch_id++) {
         beforeNNEvaluation();
         assert(nn_evaluation_batch_id_ == batch_id);
         if (mcts_search_data_.node_path_.back()->getVirtualLoss() == 0) {
-            batch_queries.emplace_back(nn_evaluation_batch_id_, feature_rotation_, mcts_search_data_.node_path_);
+            batch_queries.emplace_back(nn_evaluation_batch_id_, feature_rotation_, mcts_search_data_.node_path_, env_transition_);
         }
         getMCTS()->checkSelectionOrder(mcts_search_data_.node_path_);
         for (auto node : mcts_search_data_.node_path_) { node->addVirtualLoss(); }
@@ -151,6 +155,7 @@ void ZeroActor::step()
         nn_evaluation_batch_id_ = std::get<0>(query);
         feature_rotation_ = std::get<1>(query);
         mcts_search_data_.node_path_ = std::get<2>(query);
+        env_transition_ = std::get<3>(query);
         afterNNEvaluation(network_output[nn_evaluation_batch_id_], true);
         auto virtual_loss = mcts_search_data_.node_path_.back()->getVirtualLoss();
         for (auto node : mcts_search_data_.node_path_) { node->removeVirtualLoss(virtual_loss); }
@@ -218,6 +223,7 @@ std::vector<MCTS::ActionCandidate> ZeroActor::calculateAlphaZeroActionPolicy(con
 {
     assert(alphazero_network_);
     std::vector<MCTS::ActionCandidate> action_candidates;
+    action_candidates.reserve(alphazero_output->policy_.size());
     for (size_t action_id = 0; action_id < alphazero_output->policy_.size(); ++action_id) {
         Action action(action_id, env_transition.getTurn());
         if (!env_transition.isLegalAction(action)) { continue; }
@@ -234,6 +240,7 @@ std::vector<MCTS::ActionCandidate> ZeroActor::calculateMuZeroActionPolicy(MCTSNo
 {
     assert(muzero_network_);
     std::vector<MCTS::ActionCandidate> action_candidates;
+    action_candidates.reserve(muzero_output->policy_.size());
     env::Player turn = leaf_node->getAction().nextPlayer();
     for (size_t action_id = 0; action_id < muzero_output->policy_.size(); ++action_id) {
         const Action action(action_id, turn);
