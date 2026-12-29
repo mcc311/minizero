@@ -162,7 +162,7 @@ void setConfiguration(ConfigureLoader& cl)
     cl.addParameter("nn_num_hidden_channels", nn_num_hidden_channels, "hyperparameter for the model; the size of the hidden channels in residual blocks", "Network");               // ref: AGZ
     cl.addParameter("nn_num_value_hidden_channels", nn_num_value_hidden_channels, "hyperparameter for the model; the size of the hidden channels in the value network", "Network"); // ref: AGZ
     cl.addParameter("nn_type_name", nn_type_name, "the type of training algorithm and network: alphazero/muzero", "Network");
-    cl.addParameter("nn_inference_mode", nn_inference_mode, "how the actors and the console run the model on GPUs, training is not affected: default/fast_fp32; fast_fp32 folds batch normalization; its outputs differ slightly from default", "Network");
+    cl.addParameter("nn_inference_mode", nn_inference_mode, "how the actors and the console run the model on GPUs, training is not affected: default/fast_fp32; fast_fp32 folds batch normalization and uses the channels-last format; its outputs differ slightly from default", "Network");
 
     // environment parameters
     cl.addParameter("env_board_size", env_board_size, "the size of board", "Environment");
