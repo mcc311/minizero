@@ -1,5 +1,6 @@
 #include "go.h"
 #include "color_message.h"
+#include "go_bitboard_operation.h"
 #include "random.h"
 #include "sgf_loader.h"
 #include <algorithm>
@@ -364,12 +365,13 @@ std::string GoEnv::toString() const
 
 GoBitboard GoEnv::dilateBitboard(const GoBitboard& bitboard) const
 {
-    return ((bitboard << board_size_) |                           // move up
-            (bitboard >> board_size_) |                           // move down
-            ((bitboard & ~board_left_boundary_bitboard_) >> 1) |  // move left
-            ((bitboard & ~board_right_boundary_bitboard_) << 1) | // move right
-            bitboard) &
-           board_mask_bitboard_;
+    return dispatchGoBitboardOperation(board_size_, [&](auto operation) {
+        return operation.store(operation.dilate(operation.load(bitboard),
+                                                operation.load(board_left_boundary_bitboard_),
+                                                operation.load(board_right_boundary_bitboard_),
+                                                operation.load(board_mask_bitboard_),
+                                                board_size_));
+    });
 }
 
 void GoEnv::initialize()
@@ -488,8 +490,15 @@ void GoEnv::updateArea(const GoAction& action)
     GoGrid& grid = grids_[action.getActionID()];
     Player own_player = grid.getPlayer();
     GoArea* own_area = grid.getArea(own_player);
-    std::vector<GoBitboard> areas_bitboard = findAreas(action);
-    if (own_area && areas_bitboard.size() == 1) {
+    std::vector<GoBitboard> areas_bitboard;
+    bool is_single_area = false;
+    if (own_area && isLocallyConnectedArea(action)) {
+        is_single_area = true; // the area is obviously not split, no need to find areas
+    } else {
+        areas_bitboard = findAreas(action);
+        is_single_area = (areas_bitboard.size() == 1);
+    }
+    if (own_area && is_single_area) {
         if (own_area->getNumGrid() == 1) {
             removeArea(own_area);
         } else {
@@ -584,6 +593,28 @@ GoArea* GoEnv::mergeArea(GoArea* area1, GoArea* area2)
     return area1;
 }
 
+bool GoEnv::isLocallyConnectedArea(const GoAction& action) const
+{
+    // Check the eight points around the move. The points not occupied by the player are in the same area if they are connected
+    // within the eight points. Return false if they are not (they may still be connected elsewhere) or if there is no such point.
+    static constexpr int kDirectionX[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+    static constexpr int kDirectionY[8] = {1, 1, 0, -1, -1, -1, 0, 1};
+    const int x = action.getActionID() % board_size_, y = action.getActionID() / board_size_;
+    const GoBitboard& own_stones = stone_bitboard_.get(action.getPlayer());
+    bool in_area[8];
+    for (int i = 0; i < 8; ++i) {
+        const int new_x = x + kDirectionX[i], new_y = y + kDirectionY[i];
+        in_area[i] = (new_x >= 0 && new_x < board_size_ && new_y >= 0 && new_y < board_size_ && !own_stones.test(new_y * board_size_ + new_x));
+    }
+    int num_neighbors = 0, num_connections = 0;
+    for (int i = 0; i < 8; i += 2) { // even directions are the direct neighbors, odd directions are the diagonal points between them
+        if (!in_area[i]) { continue; }
+        ++num_neighbors;
+        if (in_area[i + 1] && in_area[(i + 2) % 8]) { ++num_connections; }
+    }
+    return num_neighbors > 0 && num_connections >= num_neighbors - 1;
+}
+
 std::vector<GoBitboard> GoEnv::findAreas(const GoAction& action)
 {
     const GoGrid& grid = grids_[action.getActionID()];
@@ -629,12 +660,13 @@ GoBitboard GoEnv::findBensonBitboard(GoBitboard block_bitboard) const
 {
     // construct vital areas for each block
     GoBitboard benson_area_id, benson_block_id;
-    std::vector<GoBitboard> block_neighbor_vital_areas(board_size_ * board_size_, GoBitboard());
+    static thread_local std::array<GoBitboard, kMaxGoBoardSize * kMaxGoBoardSize> block_neighbor_vital_areas; // reset when a block is visited
     GoBitboard stone_bitboard = stone_bitboard_.get(Player::kPlayer1) | stone_bitboard_.get(Player::kPlayer2);
     while (!block_bitboard.none()) {
         int pos = findFirstSetBit(block_bitboard);
         const GoBlock* block = grids_[pos].getBlock();
         block_bitboard &= ~block->getGridBitboard();
+        block_neighbor_vital_areas[block->getID()].reset();
 
         GoBitboard block_neighbor_area_id = block->getNeighborAreaIDBitboard();
         while (!block_neighbor_area_id.none()) {
@@ -703,15 +735,13 @@ std::string GoEnv::getCoordinateString() const
 
 GoBitboard GoEnv::floodFillBitBoard(int start_position, const GoBitboard& boundary_bitboard) const
 {
-    GoBitboard flood_fill_bitboard;
-    flood_fill_bitboard.set(start_position);
-    bool need_dilate = true;
-    while (need_dilate) {
-        GoBitboard dilate_bitboard = dilateBitboard(flood_fill_bitboard) & boundary_bitboard;
-        need_dilate = (flood_fill_bitboard != dilate_bitboard);
-        flood_fill_bitboard = dilate_bitboard;
-    }
-    return flood_fill_bitboard;
+    return dispatchGoBitboardOperation(board_size_, [&](auto operation) {
+        return operation.store(operation.floodFill(start_position,
+                                                   operation.load(board_left_boundary_bitboard_),
+                                                   operation.load(board_right_boundary_bitboard_),
+                                                   operation.load(boundary_bitboard & board_mask_bitboard_),
+                                                   board_size_));
+    });
 }
 
 GamePair<float> GoEnv::calculateTrompTaylorTerritory() const

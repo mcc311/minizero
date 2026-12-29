@@ -97,6 +97,7 @@ protected:
     void addArea(Player player, const GoBitboard& area_bitboard);
     void removeArea(GoArea* area);
     GoArea* mergeArea(GoArea* area1, GoArea* area2);
+    bool isLocallyConnectedArea(const GoAction& action) const;
     std::vector<GoBitboard> findAreas(const GoAction& action);
     void updateBenson(const GoAction& action);
     GoBitboard findBensonBitboard(GoBitboard block_bitboard) const;
