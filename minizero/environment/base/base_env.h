@@ -7,9 +7,11 @@
 #include "vector_map.h"
 #include <algorithm>
 #include <cassert>
+#include <cstdlib>
 #include <fstream>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -452,6 +454,13 @@ public:
     }
 
     /**
+     * Prepare data that makes repeated sampling from this record faster.
+     * The replay buffer calls this once after a record is loaded. Loaders can override it to cache information used by
+     * getFeatures(). The actions should not be changed afterwards. The default implementation does nothing.
+     */
+    virtual void prepareForSampling() {}
+
+    /**
      * Get the features for the state before the action at pos.
      * The default implementation rebuilds the state by replaying the earlier actions.
      *
@@ -480,18 +489,22 @@ public:
     {
         std::vector<float> policy(getPolicySize(), 0.0f);
         if (pos < static_cast<int>(action_pairs_.size())) {
-            const std::string policy_distribution = action_pairs_[pos].second["P"];
+            const std::string& policy_distribution = action_pairs_[pos].second["P"];
             if (policy_distribution.empty()) {
                 policy[getRotateAction(action_pairs_[pos].first.getActionID(), rotation)] = 1.0f;
             } else {
-                std::string tmp;
+                // parse "action_id:count,action_id:count,..." in place
                 float total = 0.0f;
-                std::istringstream iss(policy_distribution);
-                while (std::getline(iss, tmp, ',')) {
-                    int position = getRotateAction(std::stoi(tmp.substr(0, tmp.find(":"))), rotation);
-                    float count = std::stof(tmp.substr(tmp.find(":") + 1));
+                const char* current = policy_distribution.c_str();
+                while (*current != '\0') {
+                    char* end = nullptr;
+                    const int position = getRotateAction(std::strtol(current, &end, 10), rotation);
+                    if (*end != ':') { throw std::invalid_argument("invalid policy: " + policy_distribution); }
+                    const float count = std::strtof(end + 1, &end);
                     policy[position] = count;
                     total += count;
+                    current = (*end == ',' ? end + 1 : end);
+                    if (*end != ',' && *end != '\0') { throw std::invalid_argument("invalid policy: " + policy_distribution); }
                 }
                 for (auto& p : policy) { p /= total; }
             }

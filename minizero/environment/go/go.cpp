@@ -766,6 +766,26 @@ GamePair<float> GoEnv::calculateTrompTaylorTerritory() const
     return territory;
 }
 
+void GoEnvLoader::prepareForSampling()
+{
+    // replay the game once, so that getFeatures() doesn't need to replay it for every sampled position
+    GoEnv env;
+    stone_bitboard_history_.clear();
+    for (const auto& action_pair : action_pairs_) {
+        if (!env.act(action_pair.first)) { return; } // unexpected record, use the default getFeatures()
+    }
+    feature_board_size_ = env.getBoardSize();
+    stone_bitboard_history_ = env.getStoneBitboardHistory();
+}
+
+std::vector<float> GoEnvLoader::getFeatures(const int pos, utils::Rotation rotation /* = utils::Rotation::kRotationNone */) const
+{
+    if (stone_bitboard_history_.empty() || stone_bitboard_history_.size() != action_pairs_.size()) { return BaseBoardEnvLoader<GoAction, GoEnv>::getFeatures(pos, rotation); }
+    const int num_moves = std::min(pos, static_cast<int>(action_pairs_.size()));
+    const Player turn = (num_moves == 0 ? Player::kPlayer1 : action_pairs_[num_moves - 1].first.nextPlayer());
+    return calculateGoFeatures(stone_bitboard_history_, num_moves, turn, feature_board_size_, rotation);
+}
+
 std::vector<float> GoEnvLoader::getActionFeatures(const int pos, utils::Rotation rotation /* = utils::Rotation::kRotationNone */) const
 {
     const GoAction& action = action_pairs_[pos].first;

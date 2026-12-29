@@ -132,6 +132,15 @@ protected:
 
 class GoEnvLoader : public BaseBoardEnvLoader<GoAction, GoEnv> {
 public:
+    void reset() override
+    {
+        BaseBoardEnvLoader<GoAction, GoEnv>::reset();
+        stone_bitboard_history_.clear();
+    }
+
+    void prepareForSampling() override;
+    std::vector<float> getFeatures(const int pos, utils::Rotation rotation = utils::Rotation::kRotationNone) const override;
+
     void loadFromEnvironment(const GoEnv& env, const std::vector<std::vector<std::pair<std::string, std::string>>>& action_info_history = {}) override
     {
         BaseBoardEnvLoader<GoAction, GoEnv>::loadFromEnvironment(env, action_info_history);
@@ -145,6 +154,10 @@ public:
     inline int getPolicySize() const override { return getBoardSize() * getBoardSize() + 1; }
     inline int getRotatePosition(int position, utils::Rotation rotation) const override { return utils::getPositionByRotating(rotation, position, getBoardSize()); };
     inline int getRotateAction(int action_id, utils::Rotation rotation) const override { return getRotatePosition(action_id, rotation); };
+
+private:
+    int feature_board_size_ = 0;
+    std::vector<GamePair<GoBitboard>> stone_bitboard_history_; // filled by prepareForSampling()
 };
 
 } // namespace minizero::env::go

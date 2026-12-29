@@ -2,9 +2,11 @@
 
 #include "environment.h"
 #include "paralleler.h"
+#include <atomic>
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -41,6 +43,8 @@ public:
     std::deque<float> game_priorities_;
     std::deque<std::deque<float>> position_priorities_;
     std::deque<EnvironmentLoader> env_loaders_;
+    bool use_game_distribution_;                                 // only true in DataLoader::sampleData()
+    std::discrete_distribution<>::param_type game_distribution_; // built from game_priorities_
 
     void addData(const EnvironmentLoader& env_loader);
     std::pair<int, int> sampleEnvAndPos();
@@ -56,7 +60,7 @@ public:
     virtual void createDataPtr() { data_ptr_ = std::make_shared<BatchDataPtr>(); }
     inline std::shared_ptr<BatchDataPtr> getDataPtr() { return std::static_pointer_cast<BatchDataPtr>(data_ptr_); }
 
-    int batch_index_;
+    std::atomic<int> batch_index_;
     ReplayBuffer replay_buffer_;
     std::mutex mutex_;
     std::deque<std::string> env_strings_;

@@ -16,6 +16,7 @@ ReplayBuffer::ReplayBuffer()
 {
     num_data_ = 0;
     game_priority_sum_ = 0.0f;
+    use_game_distribution_ = false;
     game_priorities_.clear();
     position_priorities_.clear();
     env_loaders_.clear();
@@ -52,7 +53,7 @@ void ReplayBuffer::addData(const EnvironmentLoader& env_loader)
 
 std::pair<int, int> ReplayBuffer::sampleEnvAndPos()
 {
-    int env_id = sampleIndex(game_priorities_);
+    int env_id = (use_game_distribution_ ? std::discrete_distribution<>()(Random::generator_, game_distribution_) : sampleIndex(game_priorities_));
     int pos_id = sampleIndex(position_priorities_[env_id]);
     return {env_id, pos_id};
 }
@@ -86,8 +87,7 @@ std::string DataLoaderSharedData::getNextEnvString()
 
 int DataLoaderSharedData::getNextBatchIndex()
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return (batch_index_ < config::learner_batch_size ? batch_index_++ : config::learner_batch_size);
+    return std::min(batch_index_++, config::learner_batch_size);
 }
 
 void DataLoaderThread::initialize()
@@ -111,7 +111,10 @@ bool DataLoaderThread::addEnvironmentLoader()
     if (env_string.empty()) { return false; }
 
     EnvironmentLoader env_loader;
-    if (env_loader.loadFromString(env_string)) { getSharedData()->replay_buffer_.addData(env_loader); }
+    if (env_loader.loadFromString(env_string)) {
+        env_loader.prepareForSampling();
+        getSharedData()->replay_buffer_.addData(env_loader);
+    }
     return true;
 }
 
@@ -218,6 +221,7 @@ void DataLoader::loadDataFromFile(const std::string& file_name)
     std::ifstream fin(file_name, std::ifstream::in);
     for (std::string content; std::getline(fin, content);) { getSharedData()->env_strings_.push_back(content); }
 
+    getSharedData()->batch_index_ = config::learner_batch_size; // threads that find no game to load should not start sampling
     for (auto& t : slave_threads_) { t->start(); }
     for (auto& t : slave_threads_) { t->finish(); }
     getSharedData()->replay_buffer_.game_priority_sum_ = std::accumulate(getSharedData()->replay_buffer_.game_priorities_.begin(), getSharedData()->replay_buffer_.game_priorities_.end(), 0.0f);
@@ -225,9 +229,14 @@ void DataLoader::loadDataFromFile(const std::string& file_name)
 
 void DataLoader::sampleData()
 {
+    // building the distribution takes O(number of games), so build it once for the batch instead of for every sample
+    ReplayBuffer& replay_buffer = getSharedData()->replay_buffer_;
+    replay_buffer.game_distribution_ = std::discrete_distribution<>::param_type(replay_buffer.game_priorities_.begin(), replay_buffer.game_priorities_.end());
+    replay_buffer.use_game_distribution_ = true;
     getSharedData()->batch_index_ = 0;
     for (auto& t : slave_threads_) { t->start(); }
     for (auto& t : slave_threads_) { t->finish(); }
+    replay_buffer.use_game_distribution_ = false;
 }
 
 void DataLoader::updatePriority(int* sampled_index, float* batch_values)
