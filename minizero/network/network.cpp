@@ -46,8 +46,8 @@ void Network::loadModel(const std::string& nn_file_name, const int gpu_id)
 
     // optional optimization for GPU inference
     const std::string& mode = config::nn_inference_mode;
-    if (mode != "default" && mode != "fast_fp32") { throw std::invalid_argument("unknown nn_inference_mode: " + mode); }
-    if (gpu_id_ != -1 && mode != "default") { network_ = optimizeForInference(network_); }
+    if (mode != "default" && mode != "fast_fp32" && mode != "fast_fp16") { throw std::invalid_argument("unknown nn_inference_mode: " + mode); }
+    if (gpu_id_ != -1 && mode != "default") { network_ = optimizeForInference(network_, mode == "fast_fp16"); }
 }
 
 std::string Network::toString() const
