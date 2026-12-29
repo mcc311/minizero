@@ -764,7 +764,7 @@ bool SekiSearch::checkSSK(const KillAllGoEnv& env, const GoBlock* block, const G
             if (env.getGrid(action.getActionID()).getPlayer() == Player::kPlayerNone && !env.isPassAction(action) && !isSuicidalMove(env, action)) {
                 hashkey_after_play = getHashKeyAfterPlay(env, action);
             }
-            if (env.getHashTable().count(hashkey_after_play) && turn == attacker) {
+            if (env.isInHashTable(hashkey_after_play) && turn == attacker) {
                 has_ssk = true;
                 break;
             }
@@ -828,7 +828,7 @@ std::pair<bool, std::vector<killallgo::GHIPattern>> SekiSearch::findLoopPatterns
                 hashkey_after_play = getHashKeyAfterPlay(env, action);
             }
 
-            if (env.getHashTable().count(hashkey_after_play) && attacker == Player::kPlayer1 && turn == Player::kPlayer1) { // only check white win situation
+            if (env.isInHashTable(hashkey_after_play) && attacker == Player::kPlayer1 && turn == Player::kPlayer1) { // only check white win situation
                 has_ssk = true;
 
                 const std::vector<GoHashKey>& hashkey_history = env.getHashKeyHistory();

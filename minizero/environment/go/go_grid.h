@@ -20,7 +20,7 @@ public:
         player_ = Player::kPlayerNone;
         block_ = nullptr;
         area_pair_ = GamePair<GoArea*>(nullptr, nullptr);
-        initializeNeighbors(board_size);
+        neighbors_ = &getSharedNeighbors(board_size, position_);
     }
 
     // setter
@@ -37,23 +37,36 @@ public:
     inline const GamePair<GoArea*>& getAreaPair() const { return area_pair_; }
     inline GoBlock* getBlock() { return block_; }
     inline const GoBlock* getBlock() const { return block_; }
-    inline const std::vector<int>& getNeighbors() const { return neighbors_; }
+    inline const std::vector<int>& getNeighbors() const { return *neighbors_; }
 
 private:
-    void initializeNeighbors(int board_size)
+    // neighbors only depend on the board size and the position, so all grids share one table (this keeps GoGrid trivially copyable)
+    static const std::vector<int>& getSharedNeighbors(int board_size, int position)
     {
-        const std::vector<int> directions = {0, 1, 0, -1};
-        int x = position_ % board_size, y = position_ / board_size;
-        neighbors_.clear();
-        for (size_t i = 0; i < directions.size(); ++i) {
-            int new_x = x + directions[i];
-            int new_y = y + directions[(i + 1) % directions.size()];
-            if (!isInBoard(new_x, new_y, board_size)) { continue; }
-            neighbors_.push_back(new_y * board_size + new_x);
-        }
+        static const std::vector<std::vector<std::vector<int>>> neighbor_table = createNeighborTable();
+        return neighbor_table[board_size][position];
     }
 
-    inline bool isInBoard(int x, int y, int board_size)
+    static std::vector<std::vector<std::vector<int>>> createNeighborTable()
+    {
+        const std::vector<int> directions = {0, 1, 0, -1};
+        std::vector<std::vector<std::vector<int>>> table(kMaxGoBoardSize + 1);
+        for (int board_size = 1; board_size <= kMaxGoBoardSize; ++board_size) {
+            table[board_size].resize(board_size * board_size);
+            for (int position = 0; position < board_size * board_size; ++position) {
+                int x = position % board_size, y = position / board_size;
+                for (size_t i = 0; i < directions.size(); ++i) {
+                    int new_x = x + directions[i];
+                    int new_y = y + directions[(i + 1) % directions.size()];
+                    if (!isInBoard(new_x, new_y, board_size)) { continue; }
+                    table[board_size][position].push_back(new_y * board_size + new_x);
+                }
+            }
+        }
+        return table;
+    }
+
+    static inline bool isInBoard(int x, int y, int board_size)
     {
         return (x >= 0 && x < board_size && y >= 0 && y < board_size);
     }
@@ -62,7 +75,7 @@ private:
     Player player_;
     GoBlock* block_;
     GamePair<GoArea*> area_pair_;
-    std::vector<int> neighbors_;
+    const std::vector<int>* neighbors_;
 };
 
 } // namespace minizero::env::go

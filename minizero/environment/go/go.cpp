@@ -92,9 +92,9 @@ GoEnv& GoEnv::operator=(const GoEnv& env)
 
     // reset grid's block and area pointer
     for (auto& grid : grids_) {
-        if (grid.getBlock()) { grid.setBlock(&blocks_[grid.getBlock()->getID()]); }
-        if (grid.getArea(Player::kPlayer1)) { grid.setArea(Player::kPlayer1, &areas_[grid.getArea(Player::kPlayer1)->getID()]); }
-        if (grid.getArea(Player::kPlayer2)) { grid.setArea(Player::kPlayer2, &areas_[grid.getArea(Player::kPlayer2)->getID()]); }
+        if (grid.getBlock()) { grid.setBlock(&blocks_[grid.getBlock() - env.blocks_.data()]); }
+        if (grid.getArea(Player::kPlayer1)) { grid.setArea(Player::kPlayer1, &areas_[grid.getArea(Player::kPlayer1) - env.areas_.data()]); }
+        if (grid.getArea(Player::kPlayer2)) { grid.setArea(Player::kPlayer2, &areas_[grid.getArea(Player::kPlayer2) - env.areas_.data()]); }
     }
     return *this;
 }

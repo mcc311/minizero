@@ -5,6 +5,7 @@
 #include "go_area.h"
 #include "go_block.h"
 #include "go_grid.h"
+#include "go_hash_table.h"
 #include "go_unit.h"
 #include <string>
 #include <unordered_map>
@@ -71,7 +72,8 @@ public:
     inline bool isPassAction(const GoAction& action) const { return (action.getActionID() == getBoardSize() * getBoardSize()); }
     inline const std::vector<GamePair<GoBitboard>>& getStoneBitboardHistory() const { return stone_bitboard_history_; }
     inline const std::vector<GoHashKey>& getHashKeyHistory() const { return hashkey_history_; }
-    inline const std::unordered_set<GoHashKey>& getHashTable() const { return hash_table_; }
+    inline const std::unordered_set<GoHashKey>& getHashTable() const { return hash_table_.toUnorderedSet(); }
+    inline bool isInHashTable(GoHashKey key) const { return hash_table_.count(key) > 0; } // faster than getHashTable().count(key)
 
     inline int getRotatePosition(int position, utils::Rotation rotation) const override { return utils::getPositionByRotating(rotation, position, getBoardSize()); };
     inline int getRotateAction(int action_id, utils::Rotation rotation) const override { return getRotatePosition(action_id, rotation); };
@@ -121,7 +123,7 @@ protected:
     std::vector<GoBlock> blocks_;
     std::vector<GamePair<GoBitboard>> stone_bitboard_history_;
     std::vector<GoHashKey> hashkey_history_;
-    std::unordered_set<GoHashKey> hash_table_;
+    GoHashTable hash_table_;
 };
 
 class GoEnvLoader : public BaseBoardEnvLoader<GoAction, GoEnv> {
