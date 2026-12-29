@@ -7,6 +7,7 @@ target_include_directories(
 )
 target_link_libraries(
     network
+    config
     utils
     ${TORCH_LIBRARIES}
 )

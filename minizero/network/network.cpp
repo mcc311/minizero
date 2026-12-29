@@ -1,4 +1,8 @@
 #include "network.h"
+#include "configuration.h"
+#include "inference_optimizer.h"
+#include <stdexcept>
+#include <string>
 
 namespace minizero::network {
 
@@ -39,6 +43,11 @@ void Network::loadModel(const std::string& nn_file_name, const int gpu_id)
     discrete_value_size_ = network_.get_method("get_discrete_value_size")(dummy).toInt();
     game_name_ = network_.get_method("get_game_name")(dummy).toString()->string();
     network_type_name_ = network_.get_method("get_type_name")(dummy).toString()->string();
+
+    // optional optimization for GPU inference
+    const std::string& mode = config::nn_inference_mode;
+    if (mode != "default" && mode != "fast_fp32") { throw std::invalid_argument("unknown nn_inference_mode: " + mode); }
+    if (gpu_id_ != -1 && mode != "default") { network_ = optimizeForInference(network_); }
 }
 
 std::string Network::toString() const
