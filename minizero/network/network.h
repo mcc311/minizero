@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <string>
+#include <torch/cuda.h>
 #include <torch/script.h>
 #include <vector>
 
@@ -37,6 +38,19 @@ public:
 
 protected:
     inline torch::Device getDevice() const { return (gpu_id_ == -1 ? torch::Device("cpu") : torch::Device(torch::kCUDA, gpu_id_)); }
+
+    // start copying an output to host memory, call waitForHostCopies() before reading the data
+    torch::Tensor copyToHost(const torch::Tensor& tensor) const
+    {
+        if (!tensor.is_cuda()) { return tensor.contiguous(); }
+        torch::Tensor host_tensor = torch::empty(tensor.sizes(), torch::TensorOptions().dtype(tensor.scalar_type()).pinned_memory(true));
+        host_tensor.copy_(tensor, /*non_blocking=*/true);
+        return host_tensor;
+    }
+    inline void waitForHostCopies() const
+    {
+        if (gpu_id_ != -1) { torch::cuda::synchronize(gpu_id_); }
+    }
 
     int gpu_id_;
     int num_input_channels_;

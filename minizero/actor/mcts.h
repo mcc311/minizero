@@ -10,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace minizero::actor {
@@ -69,8 +70,8 @@ protected:
 
 class HiddenStateData {
 public:
-    HiddenStateData(const std::vector<float>& hidden_state)
-        : hidden_state_(hidden_state) {}
+    HiddenStateData(std::vector<float> hidden_state)
+        : hidden_state_(std::move(hidden_state)) {}
     std::vector<float> hidden_state_;
 };
 typedef TreeData<HiddenStateData> TreeHiddenStateData;

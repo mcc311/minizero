@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace minizero::actor {
@@ -16,6 +17,12 @@ public:
     {
         int index = data_.size();
         data_.push_back(data);
+        return index;
+    }
+    inline int store(Data&& data)
+    {
+        int index = data_.size();
+        data_.push_back(std::move(data));
         return index;
     }
     inline const Data& getData(int index) const
