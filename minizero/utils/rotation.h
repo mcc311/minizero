@@ -53,41 +53,40 @@ inline int getPositionByRotating(Rotation rotation, int original_pos, int board_
     assert(original_pos >= 0 && original_pos <= board_size * board_size);
     if (original_pos == board_size * board_size) { return original_pos; }
 
-    const float center = (board_size - 1) / 2.0;
-    float x = original_pos % board_size - center;
-    float y = original_pos / board_size - center;
-    float rotation_x = x, rotation_y = y;
+    const int last = board_size - 1;
+    const int x = original_pos % board_size;
+    const int y = original_pos / board_size;
+    int new_x = x, new_y = y;
     switch (rotation) {
         case Rotation::kRotationNone:
-            rotation_x = x, rotation_y = y;
             break;
         case Rotation::kRotation90:
-            rotation_x = y, rotation_y = -x;
+            new_x = y, new_y = last - x;
             break;
         case Rotation::kRotation180:
-            rotation_x = -x, rotation_y = -y;
+            new_x = last - x, new_y = last - y;
             break;
         case Rotation::kRotation270:
-            rotation_x = -y, rotation_y = x;
+            new_x = last - y, new_y = x;
             break;
         case Rotation::kHorizontalRotation:
-            rotation_x = x, rotation_y = -y;
+            new_x = x, new_y = last - y;
             break;
         case Rotation::kHorizontalRotation90:
-            rotation_x = -y, rotation_y = -x;
+            new_x = last - y, new_y = last - x;
             break;
         case Rotation::kHorizontalRotation180:
-            rotation_x = -x, rotation_y = y;
+            new_x = last - x, new_y = y;
             break;
         case Rotation::kHorizontalRotation270:
-            rotation_x = y, rotation_y = x;
+            new_x = y, new_y = x;
             break;
         default:
             assert(false);
             break;
     }
 
-    int new_pos = (rotation_y + center) * board_size + (rotation_x + center);
+    int new_pos = new_y * board_size + new_x;
     assert(new_pos >= 0 && new_pos < board_size * board_size);
     return new_pos;
 }
