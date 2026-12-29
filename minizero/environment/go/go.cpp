@@ -2,6 +2,8 @@
 #include "color_message.h"
 #include "random.h"
 #include "sgf_loader.h"
+#include <algorithm>
+#include <array>
 #include <random>
 #include <sstream>
 #include <string>
@@ -67,6 +69,26 @@ GoHashKey getGoSequenceHashKey(int move, int position, Player p)
     assert(position >= 0 && position <= kMaxGoBoardSize * kMaxGoBoardSize);
     assert(p == Player::kPlayer1 || p == Player::kPlayer2);
     return sequence_hash_key[move][position].get(p);
+}
+
+std::vector<float> calculateGoFeatures(const std::vector<GamePair<GoBitboard>>& stone_bitboard_history, int num_moves, Player turn, int board_size, utils::Rotation rotation)
+{
+    const int num_grids = board_size * board_size;
+    std::array<int, kMaxGoBoardSize * kMaxGoBoardSize> rotated_positions;
+    for (int pos = 0; pos < num_grids; ++pos) { rotated_positions[pos] = utils::getPositionByRotating(rotation, pos, board_size); }
+
+    std::vector<float> features(18 * num_grids, 0.0f);
+    for (int channel = 0; channel < 16; ++channel) {
+        const int last_n_turn = num_moves - 1 - channel / 2;
+        if (last_n_turn < 0) { break; }
+        const Player player = (channel % 2 == 0 ? turn : getNextPlayer(turn, kGoNumPlayer));
+        const GoBitboard& stones = stone_bitboard_history[last_n_turn].get(player);
+        float* channel_features = features.data() + channel * num_grids;
+        for (size_t pos = stones._Find_first(); pos < stones.size(); pos = stones._Find_next(pos)) { channel_features[rotated_positions[pos]] = 1.0f; }
+    }
+    const int turn_channel = (turn == Player::kPlayer1 ? 16 : 17);
+    std::fill_n(features.begin() + turn_channel * num_grids, num_grids, 1.0f);
+    return features;
 }
 
 GoEnv& GoEnv::operator=(const GoEnv& env)
@@ -219,7 +241,7 @@ bool GoEnv::isLegalAction(const GoAction& action) const
 
     bool is_legal = false;
     GoBitboard check_neighbor_block_bitboard;
-    GoHashKey new_hash_key = hash_key_ ^ getGoTurnHashKey() ^ getGoGridHashKey(position, player);
+    GoHashKey captured_hash_key = 0;
     for (const auto& neighbor_pos : grid.getNeighbors()) {
         const GoGrid& neighbor_grid = grids_[neighbor_pos];
         if (neighbor_grid.getPlayer() == Player::kPlayerNone) {
@@ -233,14 +255,15 @@ bool GoEnv::isLegalAction(const GoAction& action) const
                 if (neighbor_block->getNumLiberty() > 1) { is_legal = true; }
             } else {
                 if (neighbor_block->getNumLiberty() == 1) {
-                    new_hash_key ^= neighbor_block->getHashKey();
+                    captured_hash_key ^= neighbor_block->getHashKey();
                     is_legal = true;
                 }
             }
         }
     }
 
-    return (is_legal && hash_table_.count(new_hash_key) == 0);
+    if (!is_legal) { return false; }
+    return hash_table_.count(hash_key_ ^ captured_hash_key ^ getGoTurnHashKey() ^ getGoGridHashKey(position, player)) == 0;
 }
 
 bool GoEnv::isTerminal() const
@@ -295,27 +318,7 @@ std::vector<float> GoEnv::getFeatures(utils::Rotation rotation /*= utils::Rotati
         16. black turn
         17. white turn
     */
-    std::vector<float> features;
-    for (int channel = 0; channel < 18; ++channel) {
-        for (int pos = 0; pos < board_size_ * board_size_; ++pos) {
-            int rotation_pos = getRotatePosition(pos, utils::reversed_rotation[static_cast<int>(rotation)]);
-            if (channel < 16) {
-                int last_n_turn = stone_bitboard_history_.size() - 1 - channel / 2;
-                if (last_n_turn < 0) {
-                    features.push_back(0.0f);
-                } else {
-                    const GamePair<GoBitboard>& last_n_trun_stone_bitboard = stone_bitboard_history_[last_n_turn];
-                    Player player = (channel % 2 == 0 ? turn_ : getNextPlayer(turn_, kGoNumPlayer));
-                    features.push_back(last_n_trun_stone_bitboard.get(player).test(rotation_pos) ? 1.0f : 0.0f);
-                }
-            } else if (channel == 16) {
-                features.push_back((turn_ == Player::kPlayer1 ? 1.0f : 0.0f));
-            } else if (channel == 17) {
-                features.push_back((turn_ == Player::kPlayer2 ? 1.0f : 0.0f));
-            }
-        }
-    }
-    return features;
+    return calculateGoFeatures(stone_bitboard_history_, stone_bitboard_history_.size(), turn_, board_size_, rotation);
 }
 
 std::vector<float> GoEnv::getActionFeatures(const GoAction& action, utils::Rotation rotation /*= utils::Rotation::kRotationNone*/) const

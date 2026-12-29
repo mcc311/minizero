@@ -28,6 +28,9 @@ GoHashKey getGoSequenceHashKey(int move, int position, Player p);
 
 typedef BaseBoardAction<kGoNumPlayer> GoAction;
 
+// calculate features of the position after the first num_moves moves in the history
+std::vector<float> calculateGoFeatures(const std::vector<GamePair<GoBitboard>>& stone_bitboard_history, int num_moves, Player turn, int board_size, utils::Rotation rotation);
+
 class GoEnv : public BaseBoardEnv<GoAction> {
 public:
     friend class GoBenson;
