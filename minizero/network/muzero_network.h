@@ -5,11 +5,8 @@
 #include "utils.h"
 #include <algorithm>
 #include <atomic>
-#include <future>
 #include <memory>
-#include <mutex>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -21,16 +18,33 @@ public:
     float reward_;
     std::vector<float> policy_;
     std::vector<float> policy_logits_;
-    std::vector<float> hidden_state_;
 
-    MuZeroNetworkOutput(int policy_size, int hidden_state_size)
+    MuZeroNetworkOutput(int policy_size)
     {
         value_ = 0.0f;
         reward_ = 0.0f;
         policy_.resize(policy_size, 0.0f);
         policy_logits_.resize(policy_size, 0.0f);
-        hidden_state_.resize(hidden_state_size, 0.0f);
     }
+
+    // The hidden states of a batch are large. Each output only refers to its part of the batch, so that the thread which
+    // needs the hidden state copies it, instead of copying the hidden states of the whole batch after the inference.
+    inline void setHiddenState(const torch::Tensor& batch_hidden_state, int64_t offset, int64_t size)
+    {
+        batch_hidden_state_ = batch_hidden_state;
+        hidden_state_offset_ = offset;
+        hidden_state_size_ = size;
+    }
+    inline std::vector<float> getHiddenState() const
+    {
+        const float* data = batch_hidden_state_.data_ptr<float>() + hidden_state_offset_;
+        return std::vector<float>(data, data + hidden_state_size_);
+    }
+
+private:
+    torch::Tensor batch_hidden_state_;
+    int64_t hidden_state_offset_ = 0;
+    int64_t hidden_state_size_ = 0;
 };
 
 class MuZeroNetwork : public Network {
@@ -132,9 +146,12 @@ protected:
         const bool is_atari = (getNetworkTypeName() == "muzero_atari");
         const float* policy_data = policy_output.data_ptr<float>();
         const float* policy_logits_data = policy_logits_output.data_ptr<float>();
-        std::vector<std::shared_ptr<NetworkOutput>> network_outputs = allocateOutputs(batch_size, policy_size);
+        std::vector<std::shared_ptr<NetworkOutput>> network_outputs;
+        network_outputs.reserve(batch_size);
         for (int i = 0; i < batch_size; ++i) {
-            auto muzero_network_output = std::static_pointer_cast<MuZeroNetworkOutput>(network_outputs[i]); // hidden_state_ is set by copyHiddenStates()
+            auto muzero_network_output = std::make_shared<MuZeroNetworkOutput>(policy_size);
+            network_outputs.push_back(muzero_network_output);
+            muzero_network_output->setHiddenState(hidden_state_output, i * hidden_state_size, hidden_state_size);
 
             muzero_network_output->policy_.assign(policy_data + i * policy_size, policy_data + (i + 1) * policy_size);
             muzero_network_output->policy_logits_.assign(policy_logits_data + i * policy_size, policy_logits_data + (i + 1) * policy_size);
@@ -159,50 +176,12 @@ protected:
             }
         }
 
-        copyHiddenStates(hidden_state_output, hidden_state_size, network_outputs);
         return network_outputs;
-    }
-
-    // Allocating and freeing the hidden states of a large batch takes longer than copying them, so reuse the outputs that nobody
-    // refers to anymore. The outputs of the previous batch are usually still in use, so keep the outputs of the last two batches.
-    std::vector<std::shared_ptr<NetworkOutput>> allocateOutputs(int batch_size, int policy_size)
-    {
-        std::lock_guard<std::mutex> lock(recent_outputs_mutex_);
-        std::vector<std::shared_ptr<NetworkOutput>> network_outputs = std::move(recent_outputs_[0]);
-        network_outputs.resize(batch_size);
-        for (auto& output : network_outputs) {
-            if (!output || output.use_count() > 1) { output = std::make_shared<MuZeroNetworkOutput>(policy_size, 0); }
-            auto muzero_network_output = std::static_pointer_cast<MuZeroNetworkOutput>(output);
-            muzero_network_output->value_ = muzero_network_output->reward_ = 0.0f;
-        }
-        recent_outputs_[0] = std::move(recent_outputs_[1]);
-        recent_outputs_[1] = network_outputs;
-        return network_outputs;
-    }
-
-    // The hidden states of a batch are large, so several threads copy them. The actor threads are idle during the inference.
-    void copyHiddenStates(const torch::Tensor& hidden_state_output, int64_t hidden_state_size, const std::vector<std::shared_ptr<NetworkOutput>>& network_outputs) const
-    {
-        const int64_t kMinCopySize = 1 << 18, kMaxNumThreads = 8;
-        const int64_t batch_size = network_outputs.size();
-        const int64_t num_threads = std::min<int64_t>({kMaxNumThreads, std::max<int64_t>(1, std::thread::hardware_concurrency()), 1 + batch_size * hidden_state_size / kMinCopySize});
-        const float* data = hidden_state_output.data_ptr<float>();
-        auto copy = [&](int64_t thread_id) {
-            for (int64_t i = batch_size * thread_id / num_threads; i < batch_size * (thread_id + 1) / num_threads; ++i) {
-                std::static_pointer_cast<MuZeroNetworkOutput>(network_outputs[i])->hidden_state_.assign(data + i * hidden_state_size, data + (i + 1) * hidden_state_size);
-            }
-        };
-        std::vector<std::future<void>> futures;
-        for (int64_t thread_id = 1; thread_id < num_threads; ++thread_id) { futures.push_back(std::async(copy, thread_id)); }
-        copy(0);
-        for (auto& future : futures) { future.get(); }
     }
 
     int num_action_feature_channels_;
     std::atomic<int> initial_input_batch_size_;
     std::atomic<int> recurrent_input_batch_size_;
-    std::mutex recent_outputs_mutex_;
-    std::vector<std::shared_ptr<NetworkOutput>> recent_outputs_[2];
     BatchInputBuffer initial_input_buffer_;
     BatchInputBuffer recurrent_feature_input_buffer_;
     BatchInputBuffer recurrent_action_input_buffer_;
