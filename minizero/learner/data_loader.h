@@ -65,6 +65,11 @@ public:
     std::mutex mutex_;
     std::deque<std::string> env_strings_;
     std::shared_ptr<BaseBatchDataPtr> data_ptr_;
+
+    // used by DataLoader::updatePriority()
+    int num_threads_ = 0;
+    const int* updated_index_ = nullptr; // only set while the priorities are updated
+    const float* updated_values_ = nullptr;
 };
 
 class DataLoaderThread : public utils::BaseSlaveThread {
@@ -79,6 +84,7 @@ public:
 protected:
     virtual bool addEnvironmentLoader();
     virtual bool sampleData();
+    virtual void updatePriority();
 
     virtual void setAlphaZeroTrainingData(int batch_index);
     virtual void setMuZeroTrainingData(int batch_index);

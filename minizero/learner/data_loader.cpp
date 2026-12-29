@@ -100,6 +100,8 @@ void DataLoaderThread::runJob()
 {
     if (!getSharedData()->env_strings_.empty()) {
         while (addEnvironmentLoader()) {}
+    } else if (getSharedData()->updated_index_) {
+        updatePriority();
     } else {
         while (sampleData()) {}
     }
@@ -132,6 +134,30 @@ bool DataLoaderThread::sampleData()
     }
 
     return true;
+}
+
+void DataLoaderThread::updatePriority()
+{
+    ReplayBuffer& replay_buffer = getSharedData()->replay_buffer_;
+    const int* sampled_index = getSharedData()->updated_index_;
+    const float* batch_values = getSharedData()->updated_values_;
+    // a game can be sampled several times in a batch, so each game is always handled by the same thread
+    for (int batch_index = 0; batch_index < config::learner_batch_size; ++batch_index) {
+        const int env_id = sampled_index[2 * batch_index];
+        const int pos_id = sampled_index[2 * batch_index + 1];
+        if (env_id % getSharedData()->num_threads_ != id_) { continue; }
+
+        EnvironmentLoader& env_loader = replay_buffer.env_loaders_[env_id];
+        for (int step = 0; step <= config::learner_muzero_unrolling_step; ++step) {
+            float new_value = utils::invertValue(batch_values[step * config::learner_batch_size + batch_index]);
+            env_loader.setActionPairInfo(pos_id + step, "V", std::to_string(new_value));
+        }
+        std::deque<float>& position_priorities = replay_buffer.position_priorities_[env_id];
+        position_priorities[pos_id] = std::pow(env_loader.getPriority(pos_id), config::learner_per_alpha);
+
+        // recalculate the priority of the game to correct floating number error
+        replay_buffer.game_priorities_[env_id] = std::accumulate(position_priorities.begin(), position_priorities.end(), 0.0f);
+    }
 }
 
 void DataLoaderThread::setAlphaZeroTrainingData(int batch_index)
@@ -241,23 +267,12 @@ void DataLoader::sampleData()
 
 void DataLoader::updatePriority(int* sampled_index, float* batch_values)
 {
-    // TODO: use multiple threads
-    for (int batch_index = 0; batch_index < config::learner_batch_size; ++batch_index) {
-        int env_id = sampled_index[2 * batch_index];
-        int pos_id = sampled_index[2 * batch_index + 1];
-
-        EnvironmentLoader& env_loader = getSharedData()->replay_buffer_.env_loaders_[env_id];
-        for (int step = 0; step <= config::learner_muzero_unrolling_step; ++step) {
-            float new_value = utils::invertValue(batch_values[step * config::learner_batch_size + batch_index]);
-            env_loader.setActionPairInfo(pos_id + step, "V", std::to_string(new_value));
-        }
-        getSharedData()->replay_buffer_.position_priorities_[env_id][pos_id] = std::pow(env_loader.getPriority(pos_id), config::learner_per_alpha);
-    }
-
-    // recalculate priority to correct floating number error (TODO: speedup this)
-    for (size_t i = 0; i < getSharedData()->replay_buffer_.game_priorities_.size(); ++i) {
-        getSharedData()->replay_buffer_.game_priorities_[i] = std::accumulate(getSharedData()->replay_buffer_.position_priorities_[i].begin(), getSharedData()->replay_buffer_.position_priorities_[i].end(), 0.0f);
-    }
+    getSharedData()->num_threads_ = slave_threads_.size();
+    getSharedData()->updated_values_ = batch_values;
+    getSharedData()->updated_index_ = sampled_index;
+    for (auto& t : slave_threads_) { t->start(); }
+    for (auto& t : slave_threads_) { t->finish(); }
+    getSharedData()->updated_index_ = nullptr;
     getSharedData()->replay_buffer_.game_priority_sum_ = std::accumulate(getSharedData()->replay_buffer_.game_priorities_.begin(), getSharedData()->replay_buffer_.game_priorities_.end(), 0.0f);
 }
 
