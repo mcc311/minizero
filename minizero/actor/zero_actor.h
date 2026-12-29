@@ -66,6 +66,9 @@ protected:
     MCTSSearchData mcts_search_data_;
     utils::Rotation feature_rotation_;
     std::shared_ptr<Environment> env_transition_; // the state of the leaf node, kept from beforeNNEvaluation() to afterNNEvaluation()
+    std::vector<MCTSNode*> last_node_path_;       // the path of the previous simulation
+    std::vector<MCTSNode*> checkpoint_path_;      // the path from the root node to the checkpoint, empty if there is no checkpoint
+    std::unique_ptr<Environment> checkpoint_env_; // the state after playing checkpoint_path_
     std::shared_ptr<network::AlphaZeroNetwork> alphazero_network_;
     std::shared_ptr<network::MuZeroNetwork> muzero_network_;
 };

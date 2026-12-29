@@ -31,6 +31,8 @@ void ZeroActor::resetSearch()
     BaseActor::resetSearch();
     mcts_search_data_.clear();
     env_transition_.reset();
+    last_node_path_.clear();
+    checkpoint_path_.clear();
     getMCTS()->getRootNode()->setAction(Action(-1, env::getPreviousPlayer(env_.getTurn(), env_.getNumPlayer())));
 }
 
@@ -255,8 +257,25 @@ std::vector<MCTS::ActionCandidate> ZeroActor::calculateMuZeroActionPolicy(MCTSNo
 
 Environment ZeroActor::getEnvironmentTransition(const std::vector<MCTSNode*>& node_path)
 {
-    Environment env = env_;
-    for (size_t i = 1; i < node_path.size(); ++i) { env.act(node_path[i]->getAction()); }
+    // Consecutive simulations usually share a long prefix of the search path, so replaying all actions from the root node repeats
+    // most of the work. Keep the state where the last two paths diverged, and start from it if the path passes through it.
+    const size_t kMinSavedActions = 4; // copying a state costs about as much as playing a few actions
+    const bool use_checkpoint = (!checkpoint_path_.empty() && checkpoint_path_.size() <= node_path.size() && std::equal(checkpoint_path_.begin(), checkpoint_path_.end(), node_path.begin()));
+    Environment env = (use_checkpoint ? *checkpoint_env_ : env_);
+    size_t num_played = (use_checkpoint ? checkpoint_path_.size() - 1 : 0);
+
+    const size_t num_common_nodes = std::mismatch(node_path.begin(), node_path.end(), last_node_path_.begin(), last_node_path_.end()).first - node_path.begin();
+    if (num_common_nodes >= num_played + kMinSavedActions + 1) {
+        while (num_played + 1 < num_common_nodes) { env.act(node_path[++num_played]->getAction()); }
+        if (checkpoint_env_) {
+            *checkpoint_env_ = env;
+        } else {
+            checkpoint_env_ = std::make_unique<Environment>(env);
+        }
+        checkpoint_path_.assign(node_path.begin(), node_path.begin() + num_common_nodes);
+    }
+    while (num_played + 1 < node_path.size()) { env.act(node_path[++num_played]->getAction()); }
+    last_node_path_ = node_path;
     return env;
 }
 
