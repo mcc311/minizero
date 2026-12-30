@@ -5,6 +5,9 @@
 #include "random.h"
 #include <algorithm>
 #include <iostream>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <memory>
 #include <string>
 #include <torch/cuda.h>
@@ -148,6 +151,14 @@ void ActorGroup::run()
 
 void ActorGroup::initialize()
 {
+#ifdef __GLIBC__
+    // Every batch allocates and frees many MB of network outputs and hidden states. By default, glibc returns this memory to the system
+    // and requests it again for the next batch, and the page faults cost up to half of the CPU time. Keep the memory in the process instead.
+    mallopt(M_MMAP_THRESHOLD, 32 << 20); // the largest value that glibc accepts
+    mallopt(M_TRIM_THRESHOLD, 1 << 30);
+    mallopt(M_TOP_PAD, 64 << 20);        // the size of a heap of a thread arena, a smaller value still returns unused heaps
+#endif
+
     int num_threads = std::max(static_cast<int>(torch::cuda::device_count()), config::zero_num_threads);
     createSlaveThreads(num_threads);
     createNeuralNetworks();
