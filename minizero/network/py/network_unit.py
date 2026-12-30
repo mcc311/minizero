@@ -37,7 +37,7 @@ class PolicyNetwork(nn.Module):
         x = self.conv(x)
         x = self.bn(x)
         x = F.relu(x)
-        x = x.view(-1, self.num_output_channels * self.channel_height * self.channel_width)
+        x = x.reshape(-1, self.num_output_channels * self.channel_height * self.channel_width)
         x = self.fc(x)
         return x
 
@@ -57,7 +57,7 @@ class ValueNetwork(nn.Module):
         x = self.conv(x)
         x = self.bn(x)
         x = F.relu(x)
-        x = x.view(-1, self.channel_height * self.channel_width)
+        x = x.reshape(-1, self.channel_height * self.channel_width)
         x = self.fc1(x)
         x = F.relu(x)
         x = self.fc2(x)
@@ -80,7 +80,7 @@ class DiscreteValueNetwork(nn.Module):
         x = self.conv(x)
         x = self.bn(x)
         x = F.relu(x)
-        x = x.view(-1, self.channel_height * self.channel_width * self.hidden_channels)
+        x = x.reshape(-1, self.channel_height * self.channel_width * self.hidden_channels)
         x = self.fc1(x)
         x = F.relu(x)
         x = self.fc2(x)

@@ -7,6 +7,7 @@ import torch.nn as nn
 import torch.optim as optim
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from minizero.network.py.create_network import create_network
 from tools.analysis import analysis
 from tools.tensorboard_logger import TensorBoardLogger
@@ -84,6 +85,22 @@ class MinizeroDadaLoader:
         self.data_loader.update_priority(sampled_index, batch_values)
 
 
+class DataParallel(nn.DataParallel):
+    # with several GPUs, each replica runs in its own thread, and nn.DataParallel does not pass the autocast data type to these threads
+    def __init__(self, network, amp_dtype):
+        super().__init__(network)
+        self.amp_dtype = amp_dtype
+
+    def parallel_apply(self, replicas, inputs, kwargs):
+        if self.amp_dtype is not None:
+            replicas = [partial(self.run_replica, replica) for replica in replicas]
+        return super().parallel_apply(replicas, inputs, kwargs)
+
+    def run_replica(self, replica, *inputs, **kwargs):
+        with torch.autocast("cuda", dtype=self.amp_dtype):
+            return replica(*inputs, **kwargs)
+
+
 class Model:
     def __init__(self):
         self.training_step = 0
@@ -91,9 +108,52 @@ class Model:
         self.device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
         self.optimizer = None
         self.scheduler = None
+        self.channels_last = False
+        self.amp_dtype = None
+        self.grad_scaler = None
+
+    def set_training_mode(self, mode):
+        if mode not in ["default", "fast_fp32", "fast_fp16", "fast_bf16"]:
+            raise ValueError(f"unknown learner_training_mode: {mode}")
+        if mode != "default" and self.device.type != "cuda":
+            eprint(f"learner_training_mode={mode} needs a GPU, use default")
+            mode = "default"
+        if mode == "fast_bf16" and not torch.cuda.is_bf16_supported(including_emulation=False):
+            eprint("this GPU does not support bf16, use fast_fp16")
+            mode = "fast_fp16"
+        self.channels_last = (mode != "default")
+        self.amp_dtype = {"fast_fp16": torch.float16, "fast_bf16": torch.bfloat16}.get(mode)
+        # small fp16 gradients would become zero, so the loss is scaled up
+        self.grad_scaler = torch.amp.GradScaler("cuda") if self.amp_dtype == torch.float16 else None
+
+    def set_memory_format(self, memory_format):
+        # the weights and the momentum have to use the same format, otherwise the optimizer is slower
+        self.network.to(memory_format=memory_format)
+        for state in self.optimizer.state.values():
+            for key, value in state.items():
+                if torch.is_tensor(value) and value.dim() == 4:
+                    state[key] = value.contiguous(memory_format=memory_format)
+
+    def forward(self, *inputs):
+        if self.amp_dtype is None:
+            return self.network(*inputs)
+        with torch.autocast("cuda", dtype=self.amp_dtype):
+            network_output = self.network(*inputs)
+        # the losses are calculated in fp32
+        return {key: (value if key == "hidden_state" else value.float()) for key, value in network_output.items()}
+
+    def optimize(self, loss):
+        if self.grad_scaler is None:
+            loss.backward()
+            self.optimizer.step()
+        else:
+            self.grad_scaler.scale(loss).backward()
+            self.grad_scaler.step(self.optimizer)
+            self.grad_scaler.update()
 
     def load_model(self, training_dir, model_file):
         self.training_step = 0
+        self.set_training_mode(py.get_training_mode())
         self.network = create_network(py.get_game_name(),
                                       py.get_nn_num_input_channels(),
                                       py.get_nn_input_channel_height(),
@@ -130,17 +190,29 @@ class Model:
             self.optimizer.load_state_dict(snapshot['optimizer'])
             self.optimizer.param_groups[0]["lr"] = py.get_learning_rate()
             self.scheduler.load_state_dict(snapshot['scheduler'])
+            if self.grad_scaler is not None and 'grad_scaler' in snapshot:
+                self.grad_scaler.load_state_dict(snapshot['grad_scaler'])
+
+        if self.channels_last:
+            self.set_memory_format(torch.channels_last)
 
         # for multi-gpu
-        self.network = nn.DataParallel(self.network)
+        self.network = DataParallel(self.network, self.amp_dtype)
 
     def save_model(self, training_dir):
+        # the files always contain the default format, they do not depend on the training mode
+        if self.channels_last:
+            self.set_memory_format(torch.contiguous_format)
         snapshot = {'training_step': self.training_step,
                     'network': self.network.module.state_dict(),
                     'optimizer': self.optimizer.state_dict(),
                     'scheduler': self.scheduler.state_dict()}
+        if self.grad_scaler is not None:
+            snapshot['grad_scaler'] = self.grad_scaler.state_dict()
         torch.save(snapshot, f"{training_dir}/model/weight_iter_{self.training_step}.pkl")
         torch.jit.script(self.network.module).save(f"{training_dir}/model/weight_iter_{self.training_step}.pt")
+        if self.channels_last:
+            self.set_memory_format(torch.channels_last)
 
 
 def calculate_loss(network_output, label_policy, label_value, label_reward, loss_scale):
@@ -192,7 +264,7 @@ def train(model, training_dir, data_loader, tb_writer, start_iter, end_iter):
         model.optimizer.zero_grad()
 
         if py.get_nn_type_name() == "alphazero":
-            network_output = model.network(features)
+            network_output = model.forward(features)
             loss_policy, loss_value, _ = calculate_loss(network_output, label_policy[:, 0], label_value[:, 0], None, loss_scale)
             loss = loss_policy + py.get_value_loss_scale() * loss_value
 
@@ -201,7 +273,7 @@ def train(model, training_dir, data_loader, tb_writer, start_iter, end_iter):
             add_training_info(training_info, 'accuracy_policy', calculate_accuracy(network_output["policy_logit"], label_policy[:, 0], py.get_batch_size()))
             add_training_info(training_info, 'loss_value', loss_value.item())
         elif py.get_nn_type_name() == "muzero":
-            network_output = model.network(features)
+            network_output = model.forward(features)
             batch_values = network_output['value'].to('cpu').detach().numpy()
             loss_step_policy, loss_step_value, loss_step_reward = calculate_loss(network_output, label_policy[:, 0], label_value[:, 0], None, loss_scale)
             add_training_info(training_info, 'loss_policy_0', loss_step_policy.item())
@@ -211,7 +283,7 @@ def train(model, training_dir, data_loader, tb_writer, start_iter, end_iter):
             loss_value = loss_step_value
             loss_reward = loss_step_reward
             for i in range(py.get_muzero_unrolling_step()):
-                network_output = model.network(network_output["hidden_state"], action_features[:, i])
+                network_output = model.forward(network_output["hidden_state"], action_features[:, i])
                 batch_values = np.concatenate((batch_values, network_output['value'].to('cpu').detach().numpy()), axis=0)
                 loss_step_policy, loss_step_value, loss_step_reward = calculate_loss(network_output, label_policy[:, i + 1], label_value[:, i + 1], label_reward[:, i], loss_scale)
                 add_training_info(training_info, f'loss_policy_{i + 1}', loss_step_policy.item() / py.get_muzero_unrolling_step())
@@ -232,8 +304,7 @@ def train(model, training_dir, data_loader, tb_writer, start_iter, end_iter):
             if "reward_logit" in network_output:
                 add_training_info(training_info, 'loss_reward', loss_reward.item())
 
-        loss.backward()
-        model.optimizer.step()
+        model.optimize(loss)
         model.scheduler.step()
 
         model.training_step += 1

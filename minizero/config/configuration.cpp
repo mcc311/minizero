@@ -66,6 +66,7 @@ float learner_momentum = 0.9;
 float learner_weight_decay = 0.0001;
 float learner_value_loss_scale = 1.0f;
 int learner_num_thread = 8;
+std::string learner_training_mode = "default";
 
 // network parameters
 std::string nn_file_name = "";
@@ -157,6 +158,7 @@ void setConfiguration(ConfigureLoader& cl)
     cl.addParameter("learner_weight_decay", learner_weight_decay, "hyperparameter for weight decay; usually 0.0001 for sgd, 0 for adam, 0.01 for adamw", "Learner");
     cl.addParameter("learner_value_loss_scale", learner_value_loss_scale, "hyperparameter for scaling of the value loss", "Learner");
     cl.addParameter("learner_num_thread", learner_num_thread, "the number of threads for training", "Learner");
+    cl.addParameter("learner_training_mode", learner_training_mode, "how the learner runs the model on GPUs: default/fast_fp32/fast_fp16/fast_bf16; fast_fp32 uses the channels-last format, fast_fp16 and fast_bf16 also use mixed precision (the weights stay in fp32); the results of the fast modes differ slightly from default", "Learner");
 
     // network parameters
     cl.addParameter("nn_file_name", nn_file_name, "the file name of model weights", "Network");
