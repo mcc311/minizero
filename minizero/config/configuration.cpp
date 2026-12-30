@@ -36,6 +36,7 @@ float actor_resign_threshold = -0.9f;
 // zero parameters
 int zero_num_threads = 4;
 int zero_num_parallel_games = 32;
+bool zero_actor_pipeline = false;
 int zero_server_port = 9999;
 std::string zero_training_directory = "";
 int zero_num_games_per_iteration = 2000;
@@ -126,6 +127,7 @@ void setConfiguration(ConfigureLoader& cl)
     // zero parameters
     cl.addParameter("zero_num_threads", zero_num_threads, "the number of threads that the zero server uses for zero training", "Zero");
     cl.addParameter("zero_num_parallel_games", zero_num_parallel_games, "the number of games to be run in parallel for zero training", "Zero");
+    cl.addParameter("zero_actor_pipeline", zero_actor_pipeline, "true for splitting the parallel games into two halves, so that the CPU searches one half while the GPU evaluates the other half; read once when self-play starts", "Zero");
     cl.addParameter("zero_server_port", zero_server_port, "the port number to host the server; workers should connect to this port number", "Zero");
     cl.addParameter("zero_training_directory", zero_training_directory, "the output directory name for storing training results", "Zero");
     cl.addParameter("zero_num_games_per_iteration", zero_num_games_per_iteration, "the nunmber of games to play in each iteration", "Zero");

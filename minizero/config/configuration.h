@@ -38,6 +38,7 @@ extern float actor_resign_threshold;
 // zero parameters
 extern int zero_num_threads;
 extern int zero_num_parallel_games;
+extern bool zero_actor_pipeline;
 extern int zero_server_port;
 extern std::string zero_training_directory;
 extern int zero_num_games_per_iteration;

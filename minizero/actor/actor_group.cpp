@@ -20,7 +20,13 @@ using namespace utils;
 
 int ThreadSharedData::getAvailableActorIndex()
 {
-    return std::min(actor_index_++, static_cast<int>(actors_.size()));
+    int index = actor_index_++;
+    if (use_pipeline_) {
+        // the index-th actor whose network belongs to cpu_half_
+        const int num_gpus = getNumGPUs();
+        index = (index / num_gpus * 2 + cpu_half_) * num_gpus + index % num_gpus;
+    }
+    return std::min(index, static_cast<int>(actors_.size()));
 }
 
 void ThreadSharedData::outputGame(const std::shared_ptr<BaseActor>& actor)
@@ -73,7 +79,7 @@ void SlaveThread::initialize()
 
 void SlaveThread::runJob()
 {
-    if (getSharedData()->do_cpu_job_) {
+    if (getSharedData()->use_pipeline_ ? id_ < getSharedData()->num_cpu_threads_ : getSharedData()->do_cpu_job_) {
         while (doCPUJob()) {}
     } else {
         doGPUJob();
@@ -99,18 +105,20 @@ bool SlaveThread::doCPUJob()
 
 void SlaveThread::doGPUJob()
 {
-    if (id_ >= static_cast<int>(getSharedData()->networks_.size())) { return; }
+    int network_id = id_;
+    if (getSharedData()->use_pipeline_) { network_id = (id_ - getSharedData()->num_cpu_threads_) + (1 - getSharedData()->cpu_half_) * getSharedData()->getNumGPUs(); }
+    if (network_id >= static_cast<int>(getSharedData()->networks_.size())) { return; }
 
-    std::shared_ptr<Network>& network = getSharedData()->networks_[id_];
+    std::shared_ptr<Network>& network = getSharedData()->networks_[network_id];
     if (network->getNetworkTypeName() == "alphazero") {
         std::shared_ptr<AlphaZeroNetwork> az_network = std::static_pointer_cast<AlphaZeroNetwork>(network);
-        if (az_network->getBatchSize() > 0) { getSharedData()->network_outputs_[id_] = az_network->forward(); }
+        if (az_network->getBatchSize() > 0) { getSharedData()->network_outputs_[network_id] = az_network->forward(); }
     } else if (network->getNetworkTypeName() == "muzero" || network->getNetworkTypeName() == "muzero_atari") {
         std::shared_ptr<MuZeroNetwork> muzero_network = std::static_pointer_cast<MuZeroNetwork>(network);
         if (muzero_network->getInitialInputBatchSize() > 0) {
-            getSharedData()->network_outputs_[id_] = std::static_pointer_cast<MuZeroNetwork>(network)->initialInference();
+            getSharedData()->network_outputs_[network_id] = std::static_pointer_cast<MuZeroNetwork>(network)->initialInference();
         } else if (muzero_network->getRecurrentInputBatchSize() > 0) {
-            getSharedData()->network_outputs_[id_] = std::static_pointer_cast<MuZeroNetwork>(network)->recurrentInference();
+            getSharedData()->network_outputs_[network_id] = std::static_pointer_cast<MuZeroNetwork>(network)->recurrentInference();
         }
     }
 }
@@ -142,11 +150,34 @@ void ActorGroup::run()
         handleCommand();
 
         if (!running_) { continue; }
-        getSharedData()->actor_index_ = 0;
-        for (auto& t : slave_threads_) { t->start(); }
-        for (auto& t : slave_threads_) { t->finish(); }
+        runStep();
+    }
+}
+
+void ActorGroup::runStep()
+{
+    getSharedData()->actor_index_ = 0;
+    runSlaveThreads();
+    if (getSharedData()->use_pipeline_) {
+        getSharedData()->cpu_half_ = 1 - getSharedData()->cpu_half_;
+    } else {
         getSharedData()->do_cpu_job_ = !getSharedData()->do_cpu_job_;
     }
+}
+
+void ActorGroup::runSlaveThreads()
+{
+    // start the GPU threads of the pipeline mode (the last ones) first, otherwise they have to wait until the CPU threads leave a core
+    for (auto it = slave_threads_.rbegin(); it != slave_threads_.rend(); ++it) { (*it)->start(); }
+    for (auto& t : slave_threads_) { t->finish(); }
+}
+
+void ActorGroup::finishPendingEvaluation()
+{
+    // evaluate the inputs that the last step has collected, no CPU work; afterwards no network has inputs, so the models can be replaced
+    if (!getSharedData()->use_pipeline_) { return; }
+    getSharedData()->actor_index_ = static_cast<int>(getSharedData()->actors_.size()); // no actor left for the CPU threads
+    runSlaveThreads();
 }
 
 void ActorGroup::initialize()
@@ -159,8 +190,13 @@ void ActorGroup::initialize()
     mallopt(M_TOP_PAD, 64 << 20);        // the size of a heap of a thread arena, a smaller value still returns unused heaps
 #endif
 
-    int num_threads = std::max(static_cast<int>(torch::cuda::device_count()), config::zero_num_threads);
-    createSlaveThreads(num_threads);
+    const int num_gpus = torch::cuda::device_count();
+    const int num_threads = std::max(num_gpus, config::zero_num_threads);
+    const bool use_pipeline = (config::zero_actor_pipeline && config::zero_num_parallel_games >= 2 * num_gpus);
+    createSlaveThreads(num_threads + (use_pipeline ? num_gpus : 0));
+    getSharedData()->use_pipeline_ = use_pipeline;
+    getSharedData()->num_cpu_threads_ = num_threads;
+    getSharedData()->cpu_half_ = 0;
     createNeuralNetworks();
     createActors();
     running_ = false;
@@ -179,10 +215,12 @@ void ActorGroup::createNeuralNetworks()
 {
     int num_networks = std::min(static_cast<int>(torch::cuda::device_count()), config::zero_num_parallel_games);
     assert(num_networks > 0);
+    const int num_gpus = num_networks;
+    if (getSharedData()->use_pipeline_) { num_networks *= 2; }
     getSharedData()->networks_.resize(num_networks);
     getSharedData()->network_outputs_.resize(num_networks);
-    for (int gpu_id = 0; gpu_id < num_networks; ++gpu_id) {
-        getSharedData()->networks_[gpu_id] = createNetwork(config::nn_file_name, gpu_id);
+    for (int i = 0; i < num_networks; ++i) {
+        getSharedData()->networks_[i] = createNetwork(config::nn_file_name, i % num_gpus);
     }
 }
 
@@ -211,6 +249,7 @@ void ActorGroup::handleCommand()
 {
     if (commands_.empty() || !getSharedData()->do_cpu_job_) { return; }
 
+    finishPendingEvaluation();
     std::lock_guard lock(getSharedData()->mutex_);
     while (!commands_.empty()) {
         const std::string command = commands_.front();

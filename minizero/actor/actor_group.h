@@ -19,8 +19,16 @@ public:
     int getAvailableActorIndex();
     void outputGame(const std::shared_ptr<BaseActor>& actor);
     std::pair<int, int> calculateTrainingDataRange(const std::shared_ptr<BaseActor>& actor);
+    inline int getNumGPUs() const { return static_cast<int>(networks_.size()) / (use_pipeline_ ? 2 : 1); }
 
     bool do_cpu_job_;
+
+    // Pipeline mode: networks_ holds two networks per GPU, network i runs on GPU (i % number of GPUs) and belongs to half (i / number of GPUs).
+    // In each step, the CPU threads work on the actors of cpu_half_, while one additional thread per GPU evaluates the inputs of the other half.
+    bool use_pipeline_ = false;
+    int num_cpu_threads_ = 0;
+    int cpu_half_ = 0;
+
     std::atomic<int> actor_index_;
     std::mutex mutex_;
     std::vector<std::shared_ptr<BaseActor>> actors_;
@@ -58,6 +66,10 @@ protected:
     virtual void handleIO();
     virtual void handleCommand();
     virtual void handleCommand(const std::string& command_prefix, const std::string& command);
+
+    void runStep();
+    void runSlaveThreads();
+    void finishPendingEvaluation();
 
     void createSharedData() override { shared_data_ = std::make_shared<ThreadSharedData>(); }
     std::shared_ptr<utils::BaseSlaveThread> newSlaveThread(int id) override { return std::make_shared<SlaveThread>(id, shared_data_); }
