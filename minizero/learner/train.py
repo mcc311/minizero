@@ -6,6 +6,7 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 import numpy as np
+from concurrent.futures import ThreadPoolExecutor
 from minizero.network.py.create_network import create_network
 from tools.analysis import analysis
 from tools.tensorboard_logger import TensorBoardLogger
@@ -20,6 +21,7 @@ class MinizeroDadaLoader:
         self.data_loader = py.DataLoader(conf_file_name)
         self.data_loader.initialize()
         self.data_list = []
+        self.prefetch_thread = ThreadPoolExecutor(max_workers=1)
 
         # allocate memory (pinned memory is faster to copy to GPU)
         self.sampled_index = self.allocate(py.get_batch_size() * 2, torch.int32)
@@ -66,6 +68,16 @@ class MinizeroDadaLoader:
         sampled_index = self.sampled_index
 
         return features, action_features, policy, value, reward, loss_scale, sampled_index
+
+    def batches(self, num_batches, device='cpu'):
+        # prepare the next batch while the current one is used for training; the batches and their order are the same as without prefetching
+        # with PER, a batch depends on the priorities that the previous training step has updated, so it cannot be sampled earlier
+        prefetch = not py.use_per()
+        next_batch = None
+        for i in range(num_batches):
+            batch = self.sample_data(device) if next_batch is None else next_batch.result()
+            next_batch = self.prefetch_thread.submit(self.sample_data, device) if prefetch and i + 1 < num_batches else None
+            yield batch
 
     def update_priority(self, sampled_index, batch_values):
         batch_values = (batch_values * self.value_accumulator).sum(axis=1)
@@ -176,9 +188,8 @@ def train(model, training_dir, data_loader, tb_writer, start_iter, end_iter):
     data_loader.load_data(training_dir, start_iter, end_iter)
 
     training_info = {}
-    for i in range(1, py.get_training_step() + 1):
+    for features, action_features, label_policy, label_value, label_reward, loss_scale, sampled_index in data_loader.batches(py.get_training_step(), model.device):
         model.optimizer.zero_grad()
-        features, action_features, label_policy, label_value, label_reward, loss_scale, sampled_index = data_loader.sample_data(model.device)
 
         if py.get_nn_type_name() == "alphazero":
             network_output = model.network(features)

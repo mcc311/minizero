@@ -197,7 +197,10 @@ PYBIND11_MODULE(minizero_py, m)
         .def("load_data_from_file", &learner::DataLoader::loadDataFromFile, py::call_guard<py::gil_scoped_release>())
         .def(
             "update_priority", [](learner::DataLoader& data_loader, py::array_t<int>& sampled_index, py::array_t<float>& batch_values) {
-                data_loader.updatePriority(static_cast<int*>(sampled_index.request().ptr), static_cast<float*>(batch_values.request().ptr));
+                int* index = static_cast<int*>(sampled_index.request().ptr);
+                float* values = static_cast<float*>(batch_values.request().ptr);
+                py::gil_scoped_release release; // request() needs the GIL, the C++ part does not
+                data_loader.updatePriority(index, values);
             })
         .def(
             "sample_data", [](learner::DataLoader& data_loader, py::array_t<float>& features, py::array_t<float>& action_features, py::array_t<float>& policy, py::array_t<float>& value, py::array_t<float>& reward, py::array_t<float>& loss_scale, py::array_t<int>& sampled_index) {
@@ -208,6 +211,7 @@ PYBIND11_MODULE(minizero_py, m)
                 data_loader.getSharedData()->getDataPtr()->reward_ = static_cast<float*>(reward.request().ptr);
                 data_loader.getSharedData()->getDataPtr()->loss_scale_ = static_cast<float*>(loss_scale.request().ptr);
                 data_loader.getSharedData()->getDataPtr()->sampled_index_ = static_cast<int*>(sampled_index.request().ptr);
+                py::gil_scoped_release release; // request() needs the GIL, the C++ part does not
                 data_loader.sampleData();
             });
 }
